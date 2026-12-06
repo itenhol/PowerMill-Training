@@ -22198,6 +22198,15 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
             <FolderOpen className="h-3.5 w-3.5" />
             Demo-Holzrahmen
           </button>
+          <button
+            type="button"
+            onClick={() => setAiBarOpen((v) => !v)}
+            title="KI-Zeichenassistent öffnen: Wunsch eingeben, Gemini konstruiert das CAD-Modell"
+            className="inline-flex items-center gap-1.5 rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-amber-600" />
+            KI-Zeichnen
+          </button>
           <div className="inline-flex items-center overflow-hidden rounded border border-sky-300 bg-white shadow-xs">
             <select
               aria-label="Import-Modus"
