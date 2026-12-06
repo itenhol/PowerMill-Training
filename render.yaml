@@ -1,4 +1,4 @@
-# Render Blueprint fuer das CAD-KI-Backend (Gemini Vision) — Repo: itenhol/PowerMill-Training
+# Render Blueprint fuer das CAD-KI-Backend (OpenRouter, Free-Modelle) — Repo: itenhol/PowerMill-Training
 # Service wird per API angelegt (deploy_render.sh) oder als Blueprint aus dieser Datei.
 services:
   - type: web
@@ -6,11 +6,11 @@ services:
     runtime: node
     plan: free
     region: frankfurt
-    buildCommand: "mv package.json package.json.bak && npm install --no-save --no-audit --no-fund express@^5.3.0 dotenv@^17.2.3 @google/genai@^3.3.0 esbuild@^0.28.2 && mv package.json.bak package.json && npx esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server-build.mjs"
+    buildCommand: "mv package.json package.json.bak && npm install --no-save --no-audit --no-fund express@^5.3.0 dotenv@^17.2.3 esbuild@^0.28.2 && mv package.json.bak package.json && npx esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server-build.mjs"
     startCommand: node server-build.mjs
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
-      - key: GEMINI_API_KEY
+      - key: OPENROUTER_API_KEY
         sync: false # wird per API oder im Render-Dashboard gesetzt (nie im Repo!)

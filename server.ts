@@ -2,7 +2,6 @@ import express, { Request, Response } from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
-import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import {
   AiCadPayload,
   verifyAndRepairAiCadPayload,
@@ -16,6 +15,114 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === "production";
 
+// ---------------------------------------------------------------------------
+// OpenRouter (OpenAI-kompatibel) — Ersatz für Gemini.
+// Free-Modelle werden über eine Modell-Chain mit Retry/Fallback angesprochen.
+// ---------------------------------------------------------------------------
+const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+
+// Gezeichnetes CAD-JSON: stärkstes Free-Modell zuerst, dann schnellere Fallbacks.
+const DRAW_MODEL_CHAIN = [
+  "nvidia/nemotron-3-ultra-550b-a55b:free",
+  "nvidia/nemotron-3.5-lightning:free",
+  "liquid/lfm-3-1.7b:free",
+];
+// Foto-Bodenerkennung braucht ein Vision-Modell (multimodal).
+const VISION_MODEL_CHAIN = [
+  "nvidia/nemotron-3.5-super-vl:free",
+];
+
+interface OrContentPart {
+  type: "text" | "image_url";
+  text?: string;
+  image_url?: { url: string };
+}
+interface OrMessage {
+  role: "system" | "user" | "assistant";
+  content: string | OrContentPart[];
+}
+
+const TRANSIENT_STATUS = [408, 429, 500, 502, 503, 504];
+
+function openRouterStatus(err: unknown): number | null {
+  if (err && typeof err === "object" && typeof (err as { status?: unknown }).status === "number") {
+    return (err as { status: number }).status;
+  }
+  return null;
+}
+
+async function openRouterChat(
+  messages: OrMessage[],
+  opts: { models: string[]; timeoutMs?: number; maxTokens?: number; temperature?: number }
+): Promise<string> {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey) throw new Error("OPENROUTER_API_KEY nicht konfiguriert");
+  const timeoutMs = opts.timeoutMs ?? 40000;
+
+  let lastErr: unknown;
+  for (const model of opts.models) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(OPENROUTER_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+          "HTTP-Referer": "https://iten-holz.ch",
+          "X-Title": "Iten Holz CAD KI",
+        },
+        body: JSON.stringify({
+          model,
+          messages,
+          temperature: opts.temperature ?? 0.2,
+          response_format: { type: "json_object" },
+          max_tokens: opts.maxTokens ?? 6000,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => "");
+        const err = new Error(`OpenRouter ${model} HTTP ${resp.status}: ${errText.slice(0, 160)}`);
+        (err as Error & { status?: number }).status = resp.status;
+        if (TRANSIENT_STATUS.includes(resp.status)) {
+          lastErr = err;
+          console.warn(`OpenRouter Versuch mit ${model} vorübergehend fehlgeschlagen (HTTP ${resp.status}), nächstes Modell.`);
+          continue;
+        }
+        throw err; // Nicht-transient (401/403/400) -> sofort abbrechen
+      }
+
+      const data = (await resp.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const content = data?.choices?.[0]?.message?.content;
+      if (!content || !content.trim()) {
+        lastErr = new Error(`OpenRouter ${model} lieferte leere Antwort`);
+        console.warn(`OpenRouter ${model}: leere Antwort, nächstes Modell.`);
+        continue;
+      }
+      console.log(`[OR] ${model}: OK (content ${content.length} Zeichen)`);
+      return content;
+    } catch (err: unknown) {
+      clearTimeout(timer);
+      const status = openRouterStatus(err);
+      if (err instanceof Error && err.name === "AbortError") {
+        const timeoutMsg = `OpenRouter ${model} Timeout nach ${timeoutMs}ms`;
+        lastErr = new Error(timeoutMsg);
+        console.warn(timeoutMsg + ", nächstes Modell.");
+        continue;
+      }
+      if (status !== null && !TRANSIENT_STATUS.includes(status)) throw err;
+      lastErr = err;
+      console.warn(`OpenRouter ${model} Fehler:`, err instanceof Error ? err.message : err);
+    }
+  }
+  if (lastErr) throw lastErr;
+  throw new Error("OpenRouter: alle Modelle in der Chain fehlgeschlagen");
+}
 
 interface ChatHistoryItem {
   role: "user" | "model";
@@ -31,29 +138,6 @@ interface AnalyzeRequestBody {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function getGeminiErrorCode(err: unknown): number | null {
-  if (err && typeof err === "object") {
-    const anyErr = err as { status?: unknown; code?: unknown; message?: unknown };
-    if (typeof anyErr.status === "number") return anyErr.status;
-    if (typeof anyErr.code === "number") return anyErr.code;
-  }
-  const msg = err instanceof Error ? err.message : String(err ?? "");
-  if (msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("high demand")) {
-    return 503;
-  }
-  if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")) return 429;
-  if (msg.includes("403") || msg.includes("PERMISSION_DENIED")) return 403;
-  if (msg.includes("500") || msg.includes("INTERNAL")) return 500;
-  if (msg.includes("504") || msg.includes("DEADLINE_EXCEEDED") || msg.includes("TIMEOUT")) return 504;
-  return null;
-}
-
-function isTransientGeminiError(err: unknown): boolean {
-  const code = getGeminiErrorCode(err);
-  // 503/500/504 = vorübergehend; 404/400 = Modell nicht verfügbar/Config abgelehnt -> nächstes Modell in der Chain versuchen
-  return code === 503 || code === 500 || code === 504 || code === 404 || code === 400;
-}
 
 function isPureClearAllCommand(rawPrompt: string): boolean {
   const norm = rawPrompt
@@ -80,52 +164,6 @@ function isPureClearAllCommand(rawPrompt: string): boolean {
       norm
     );
   return hasDeleteVerb && hasClearAllTarget;
-}
-
-async function generateContentWithRetry(
-  ai: GoogleGenAI,
-  requestFactory: (model: string, allowThinkingConfig: boolean) => Parameters<GoogleGenAI["models"]["generateContent"]>[0],
-  options?: { primaryTimeoutMs?: number }
-) {
-  const primaryTimeout = options?.primaryTimeoutMs ?? 24000;
-  const attempts: Array<{ model: string; allowThinking: boolean; delayMs: number; timeoutMs: number }> = [
-    { model: "gemini-3.5-flash", allowThinking: true, delayMs: 0, timeoutMs: primaryTimeout },
-    { model: "gemini-3.1-flash-lite", allowThinking: false, delayMs: 250, timeoutMs: 20000 },
-    { model: "gemini-3.1-flash-lite", allowThinking: false, delayMs: 650, timeoutMs: 20000 },
-  ];
-
-  let lastErr: unknown;
-  for (let i = 0; i < attempts.length; i++) {
-    const step = attempts[i];
-    if (step.delayMs > 0) {
-      await sleep(step.delayMs);
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const callPromise = ai.models.generateContent(
-        requestFactory(step.model, step.allowThinking)
-      );
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`504 DEADLINE_EXCEEDED TIMEOUT (${step.timeoutMs}ms)`)),
-          step.timeoutMs
-        );
-      });
-      return await Promise.race([callPromise, timeoutPromise]);
-    } catch (err: unknown) {
-      lastErr = err;
-      if (!isTransientGeminiError(err)) {
-        throw err;
-      }
-      console.warn(
-        `Gemini Versuch ${i + 1}/${attempts.length} (${step.model}) vorübergehend fehlgeschlagen:`,
-        err instanceof Error ? err.message : err
-      );
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
-  throw lastErr;
 }
 
 async function createServer() {
@@ -166,7 +204,7 @@ async function createServer() {
   app.use(express.json({ limit: "15mb" }));
 
   app.get("/api/health", (_req: Request, res: Response) => {
-    res.json({ ok: true, service: "powermill-2022-trainer" });
+    res.json({ ok: true, service: "powermill-2022-trainer", provider: "openrouter" });
   });
 
   app.post("/api/cad/ai-draw", async (req: Request, res: Response) => {
@@ -198,22 +236,13 @@ async function createServer() {
         return;
       }
 
-      if (!process.env.GEMINI_API_KEY) {
+      if (!process.env.OPENROUTER_API_KEY) {
         res.status(503).json({
           error:
-            "Der API-Schlüssel (GEMINI_API_KEY) ist auf dem Server nicht konfiguriert.",
+            "Der API-Schlüssel (OPENROUTER_API_KEY) ist auf dem Server nicht konfiguriert.",
         });
         return;
       }
-
-      const ai = new GoogleGenAI({
-        apiKey: process.env.GEMINI_API_KEY,
-        httpOptions: {
-          headers: {
-            "User-Agent": "aistudio-build",
-          },
-        },
-      });
 
       const sysInstruction = `Du bist ein erfahrener CAD/CAM-Konstrukteur und Schreinermeister für hochwertigen Möbelbau und 5-Achs-CNC-Holztechnik (Millimeter-Koordinatensystem wie SketchUp 2017).
 
@@ -262,7 +291,24 @@ Verfügbare Material-IDs (passe sie präzise an den Benutzerwunsch an):
 
 Szene-Aktion:
 - Bei "alles löschen" / "Szene leeren": action="clear_all", alle 6 Listen [].
-- Sonst action="add_elements". Maximal 22 Elemente insgesamt, alle Koordinaten präzise berechnet.`;
+- Sonst action="add_elements". Maximal 22 Elemente insgesamt, alle Koordinaten präzise berechnet.
+
+ANTWORTFORMAT (zwingend, sonst Ungültig):
+Antworte AUSSCHLIESSLICH mit einem einzigen validen JSON-Objekt OHNE Markdown-Codeblöcke, OHNE Präfix/Suffix-Kommentare. Das Objekt MUSS diese Felder exakt enthalten:
+{
+  "action": "add_elements" | "clear_all",
+  "assemblyMode": "single_component" | "multi_part",
+  "componentName": "<deutsch>",
+  "description": "<kurze deutsche Beschreibung>",
+  "makeComponent": true | false,
+  "boxes": [ { "name": "...", "partName": "...", "partRole": "...", "camKind": "...", "isHole": false, "materialId": "eiche", "originX": 0, "originY": 0, "originZ": 0, "sizeX": 100, "sizeY": 100, "sizeZ": 20 } ],
+  "cylinders": [ { "name": "...", "partName": "...", "camKind": "...", "isHole": true, "isThrough": true, "materialId": "eiche", "centerX": 0, "centerY": 0, "centerZ": 0, "normalX": 0, "normalY": 0, "normalZ": 1, "radiusMm": 5, "heightMm": 20 } ],
+  "extrudedShapes": [ { "name": "...", "partName": "...", "camKind": "...", "materialId": "eiche", "zBottom": 0, "heightMm": 20, "tiltDegX": 0, "tiltDegY": 0, "outlinePoints": [ { "x": 0, "y": 0, "filletRadiusMm": 0 } ] } ],
+  "loftedBeams": [ { "name": "...", "partName": "...", "partRole": "...", "camKind": "...", "materialId": "eiche", "axis": "z", "stations": [ { "posX": 0, "posY": 0, "posZ": 0, "widthA": 40, "widthB": 40, "cornerRadiusMm": 2 } ] } ],
+  "sculptedPlates": [ { "name": "...", "partName": "...", "partRole": "...", "camKind": "...", "materialId": "eiche", "centerX": 0, "frontY": 0, "frontTopZ": 450, "widthFrontMm": 450, "widthBackMm": 460, "depthY": 460, "thicknessMm": 28, "tiltBackDeg": 3, "cornerRadiusMm": 20, "dishDepthMm": 8, "cornerCutouts": [] } ],
+  "fingerJoints": [ { "name": "...", "partName": "...", "partRole": "...", "materialId": "eiche", "originX": 0, "originY": 0, "originZ": 0, "sizeX": 40, "sizeY": 40, "sizeZ": 20, "toothAxis": "x", "toothCount": 5, "parity": 0 } ]
+}
+Nicht benötigte Listen sind leere Arrays []. Alle Zahlen in Millimetern.`;
 
       const contextText = [
         body.activeMaterial ? `Aktives Standardmaterial: ${body.activeMaterial}` : "",
@@ -273,237 +319,6 @@ Szene-Aktion:
         .join("\n");
 
       const baseUserPrompt = `${contextText ? `${contextText}\n\n` : ""}Konstruktionswunsch des Bedieners:\n${prompt}`;
-
-      const drawResponseSchema = {
-        type: Type.OBJECT,
-        properties: {
-          action: { type: Type.STRING, description: "'add_elements' | 'clear_all'" },
-          assemblyMode: { type: Type.STRING, description: "'single_component' | 'multi_part'" },
-          componentName: { type: Type.STRING },
-          description: { type: Type.STRING },
-          makeComponent: { type: Type.BOOLEAN },
-          boxes: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                name: { type: Type.STRING },
-                partName: { type: Type.STRING },
-                partRole: { type: Type.STRING },
-                camKind: { type: Type.STRING },
-                isHole: { type: Type.BOOLEAN },
-                materialId: { type: Type.STRING },
-                originX: { type: Type.NUMBER },
-                originY: { type: Type.NUMBER },
-                originZ: { type: Type.NUMBER },
-                sizeX: { type: Type.NUMBER },
-                sizeY: { type: Type.NUMBER },
-                sizeZ: { type: Type.NUMBER },
-              },
-              required: ["name", "partName", "originX", "originY", "originZ", "sizeX", "sizeY", "sizeZ"],
-            },
-          },
-          cylinders: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                name: { type: Type.STRING },
-                partName: { type: Type.STRING },
-                camKind: { type: Type.STRING },
-                isHole: { type: Type.BOOLEAN },
-                isThrough: { type: Type.BOOLEAN },
-                materialId: { type: Type.STRING },
-                centerX: { type: Type.NUMBER },
-                centerY: { type: Type.NUMBER },
-                centerZ: { type: Type.NUMBER },
-                normalX: { type: Type.NUMBER },
-                normalY: { type: Type.NUMBER },
-                normalZ: { type: Type.NUMBER },
-                radiusMm: { type: Type.NUMBER },
-                heightMm: { type: Type.NUMBER },
-              },
-              required: ["name", "partName", "isHole", "isThrough", "centerX", "centerY", "centerZ", "normalX", "normalY", "normalZ", "radiusMm", "heightMm"],
-            },
-          },
-          extrudedShapes: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                name: { type: Type.STRING },
-                partName: { type: Type.STRING },
-                camKind: { type: Type.STRING },
-                isHole: { type: Type.BOOLEAN },
-                materialId: { type: Type.STRING },
-                zBottom: { type: Type.NUMBER },
-                heightMm: { type: Type.NUMBER },
-                tiltDegX: { type: Type.NUMBER },
-                tiltDegY: { type: Type.NUMBER },
-                outlinePoints: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      x: { type: Type.NUMBER },
-                      y: { type: Type.NUMBER },
-                      filletRadiusMm: { type: Type.NUMBER },
-                    },
-                    required: ["x", "y"],
-                  },
-                },
-              },
-              required: ["name", "partName", "zBottom", "heightMm", "outlinePoints"],
-            },
-          },
-          loftedBeams: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                name: { type: Type.STRING },
-                partName: { type: Type.STRING },
-                partRole: { type: Type.STRING },
-                camKind: { type: Type.STRING },
-                materialId: { type: Type.STRING },
-                axis: { type: Type.STRING, description: "'z' | 'x' | 'y'" },
-                stations: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      posX: { type: Type.NUMBER },
-                      posY: { type: Type.NUMBER },
-                      posZ: { type: Type.NUMBER },
-                      widthA: { type: Type.NUMBER },
-                      widthB: { type: Type.NUMBER },
-                      cornerRadiusMm: { type: Type.NUMBER },
-                    },
-                    required: ["posX", "posY", "posZ", "widthA", "widthB"],
-                  },
-                },
-              },
-              required: ["name", "partName", "axis", "stations"],
-            },
-          },
-          sculptedPlates: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                name: { type: Type.STRING },
-                partName: { type: Type.STRING },
-                partRole: { type: Type.STRING },
-                camKind: { type: Type.STRING },
-                materialId: { type: Type.STRING },
-                centerX: { type: Type.NUMBER },
-                frontY: { type: Type.NUMBER },
-                frontTopZ: { type: Type.NUMBER },
-                widthFrontMm: { type: Type.NUMBER },
-                widthBackMm: { type: Type.NUMBER },
-                depthY: { type: Type.NUMBER },
-                thicknessMm: { type: Type.NUMBER },
-                tiltBackDeg: { type: Type.NUMBER },
-                cornerRadiusMm: { type: Type.NUMBER },
-                dishDepthMm: { type: Type.NUMBER },
-                cornerCutouts: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      minX: { type: Type.NUMBER },
-                      maxX: { type: Type.NUMBER },
-                      minY: { type: Type.NUMBER },
-                      maxY: { type: Type.NUMBER },
-                    },
-                    required: ["minX", "maxX", "minY", "maxY"],
-                  },
-                },
-              },
-              required: [
-                "name",
-                "partName",
-                "centerX",
-                "frontY",
-                "frontTopZ",
-                "widthFrontMm",
-                "widthBackMm",
-                "depthY",
-                "thicknessMm",
-                "tiltBackDeg",
-                "cornerRadiusMm",
-                "dishDepthMm",
-              ],
-            },
-          },
-          fingerJoints: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                name: { type: Type.STRING },
-                partName: { type: Type.STRING },
-                partRole: { type: Type.STRING },
-                materialId: { type: Type.STRING },
-                originX: { type: Type.NUMBER },
-                originY: { type: Type.NUMBER },
-                originZ: { type: Type.NUMBER },
-                sizeX: { type: Type.NUMBER },
-                sizeY: { type: Type.NUMBER },
-                sizeZ: { type: Type.NUMBER },
-                toothAxis: { type: Type.STRING, description: "'x' | 'y' | 'z'" },
-                toothCount: { type: Type.NUMBER },
-                parity: { type: Type.NUMBER },
-              },
-              required: [
-                "name",
-                "partName",
-                "originX",
-                "originY",
-                "originZ",
-                "sizeX",
-                "sizeY",
-                "sizeZ",
-                "toothAxis",
-                "toothCount",
-                "parity",
-              ],
-            },
-          },
-        },
-        required: [
-          "action",
-          "assemblyMode",
-          "componentName",
-          "description",
-          "makeComponent",
-          "boxes",
-          "cylinders",
-          "extrudedShapes",
-          "loftedBeams",
-          "sculptedPlates",
-          "fingerJoints",
-        ],
-      };
-
-      const buildDrawConfig =
-        (promptTextToSend: string, thinkingLvl: ThinkingLevel = ThinkingLevel.MEDIUM) =>
-        (model: string, allowThinking: boolean) => ({
-          model,
-          contents: promptTextToSend,
-          config: {
-            systemInstruction: sysInstruction,
-            ...(allowThinking
-              ? {
-                  thinkingConfig: {
-                    thinkingLevel: thinkingLvl,
-                  },
-                }
-              : {}),
-            responseMimeType: "application/json",
-            responseSchema: drawResponseSchema,
-          },
-        });
 
       interface ParsedDrawPayload extends AiCadPayload {
         elements?: Array<Record<string, unknown>>;
@@ -524,28 +339,31 @@ Szene-Aktion:
         }
       };
 
-      let response = await generateContentWithRetry(
-        ai,
-        buildDrawConfig(baseUserPrompt, ThinkingLevel.MEDIUM),
-        { primaryTimeoutMs: 40000 }
-      );
-      let parsed = parseAiJsonSafely(response.text);
+      const buildMessages = (promptTextToSend: string): OrMessage[] => [
+        { role: "system", content: sysInstruction },
+        { role: "user", content: promptTextToSend },
+      ];
 
-      // If output truncated or invalid JSON (e.g. MAX_TOKENS), automatically retry once with strict compact reminder
+      let responseText = await openRouterChat(buildMessages(baseUserPrompt), {
+        models: DRAW_MODEL_CHAIN,
+        timeoutMs: 40000,
+        maxTokens: 6000,
+      });
+      let parsed = parseAiJsonSafely(responseText);
+
+      // If output truncated or invalid JSON, automatically retry once with strict compact reminder
       if (!parsed) {
-        const finishReason = response.candidates?.[0]?.finishReason;
         console.warn(
-          `/api/cad/ai-draw JSON-Parsing beim 1. Versuch fehlgeschlagen (finishReason=${String(
-            finishReason
-          )}, len=${response.text?.length ?? 0}). Starte kompakten Wiederholungsversuch.`
+          `/api/cad/ai-draw JSON-Parsing beim 1. Versuch fehlgeschlagen (len=${responseText?.length ?? 0}). Starte kompakten Wiederholungsversuch.`
         );
-        const compactPrompt = `${baseUserPrompt}\n\nWICHTIGER HINWEIS: Halte die Antwort zwingend kompakt (< 7 KB JSON)! Maximal 18 Elemente insgesamt, nutze loftedBeams (3-4 Stationen) für Beine & Lehne, sculptedPlates für Sitzflächen und fingerJoints für Verzinkungen.`;
-        response = await generateContentWithRetry(
-          ai,
-          buildDrawConfig(compactPrompt, ThinkingLevel.LOW),
-          { primaryTimeoutMs: 30000 }
-        );
-        parsed = parseAiJsonSafely(response.text);
+        const compactPrompt = `${baseUserPrompt}\n\nWICHTIGER HINWEIS: Halte die Antwort zwingend kompakt (< 7 KB JSON)! Maximal 18 Elemente insgesamt, nutze loftedBeams (3-4 Stationen) für Beine & Lehne, sculptedPlates für Sitzflächen und fingerJoints für Verzinkungen. Antworte NUR mit dem JSON-Objekt.`;
+        responseText = await openRouterChat(buildMessages(compactPrompt), {
+          models: DRAW_MODEL_CHAIN,
+          timeoutMs: 30000,
+          maxTokens: 5000,
+          temperature: 0.1,
+        });
+        parsed = parseAiJsonSafely(responseText);
       }
 
       if (!parsed) {
@@ -585,14 +403,15 @@ ${report.criticalIssues.map((iss, i) => `${i + 1}. ${iss}`).join("\n")}
 Aktueller JSON-Entwurf:
 ${JSON.stringify(repairedPayload)}
 
-AUFGABE: Gib ein vollständig korrigiertes CAD-JSON zurück, das ALLE oben genannten Fehler behebt, sauber auf Z=0 steht, keine schwebenden Bauteile hat, und alle Teile passgenau ohne Durchdringung verbindet.`;
+AUFGABE: Gib ein vollständig korrigiertes CAD-JSON zurück, das ALLE oben genannten Fehler behebt, sauber auf Z=0 steht, keine schwebenden Bauteile hat, und alle Teile passgenau ohne Durchdringung verbindet. Antworte NUR mit dem JSON-Objekt.`;
 
-          const revResponse = await generateContentWithRetry(
-            ai,
-            buildDrawConfig(revisionPrompt, ThinkingLevel.LOW),
-            { primaryTimeoutMs: 28000 }
-          );
-          const revParsed = parseAiJsonSafely(revResponse.text);
+          const revResponseText = await openRouterChat(buildMessages(revisionPrompt), {
+            models: DRAW_MODEL_CHAIN,
+            timeoutMs: 28000,
+            maxTokens: 5000,
+            temperature: 0.1,
+          });
+          const revParsed = parseAiJsonSafely(revResponseText);
           if (revParsed && revParsed.action !== "clear_all") {
             const secondPass = verifyAndRepairAiCadPayload(revParsed, prompt);
             repairedPayload = secondPass.repairedPayload;
@@ -673,16 +492,17 @@ AUFGABE: Gib ein vollständig korrigiertes CAD-JSON zurück, das ALLE oben genan
     } catch (err: unknown) {
       console.error("Fehler bei /api/cad/ai-draw:", err);
       const message = err instanceof Error ? err.message : "Unbekannter Serverfehler";
-      const code = getGeminiErrorCode(err);
-      const status = code === 403 ? 403 : code === 429 ? 429 : code === 503 ? 503 : 500;
-      res.status(status).json({
+      const status = openRouterStatus(err);
+      const httpStatus =
+        status === 401 || status === 403 ? 403 : status === 429 ? 429 : status === 503 ? 503 : 500;
+      res.status(httpStatus).json({
         error:
-          status === 403
-            ? "Zugriff verweigert (GEMINI_API_KEY ungültig oder fehlend)."
-            : status === 429
+          httpStatus === 403
+            ? "Zugriff verweigert (OPENROUTER_API_KEY ungültig oder fehlend)."
+            : httpStatus === 429
               ? "Anfragelimit erreicht. Bitte kurz warten."
-              : status === 503
-                ? "Der KI-Zeichenserver ist momentan stark ausgelastet (503). Automatische Wiederholungen und Modell-Fallback blieben leider erfolglos — bitte in wenigen Sekunden erneut versuchen."
+              : httpStatus === 503
+                ? "Der KI-Zeichenserver ist momentan stark ausgelastet. Automatische Wiederholungen und Modell-Fallback blieben leider erfolglos — bitte in wenigen Sekunden erneut versuchen."
                 : `KI-Zeichnen fehlgeschlagen: ${message}`,
       });
     }
@@ -700,21 +520,12 @@ AUFGABE: Gib ein vollständig korrigiertes CAD-JSON zurück, das ALLE oben genan
         res.status(400).json({ error: "Bitte zuerst ein Foto übermitteln." });
         return;
       }
-      if (!process.env.GEMINI_API_KEY) {
+      if (!process.env.OPENROUTER_API_KEY) {
         res.status(503).json({
-          error: "Der API-Schlüssel (GEMINI_API_KEY) ist auf dem Server nicht konfiguriert.",
+          error: "Der API-Schlüssel (OPENROUTER_API_KEY) ist auf dem Server nicht konfiguriert.",
         });
         return;
       }
-
-      const ai = new GoogleGenAI({
-        apiKey: process.env.GEMINI_API_KEY,
-        httpOptions: {
-          headers: {
-            "User-Agent": "aistudio-build",
-          },
-        },
-      });
 
       const cleanedBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "");
       const promptText = `Analysiere dieses Foto präzise für automatisches 3D-CAD Photo-Matching (SketchUp Foto-Abgleich).
@@ -739,128 +550,30 @@ AUFGABE 3 — Kamera & Schätzung:
 - cameraHeightMm: Kamerahöhe über Z=0 in mm (z.B. Stehen ~1550mm).
 - placementDistanceM: Entfernung Kamera -> P0 in Metern.
 - horizonYNorm: Normierte Y-Höhe des Horizonts (typ. 0.25..0.55; negativ wenn Kamera steil nach unten blickt).
-- camPitchDeg (Blickwinkel nach unten in Grad, typ. 8..45), camYawDeg (-80..80), camRollDeg (Kamerakippung seitlich in Grad, bei geraden Fotos ~0), fovDeg (typ. 35..55), surfaceType, groundDetected, confidence, note.`;
+- camPitchDeg (Blickwinkel nach unten in Grad, typ. 8..45), camYawDeg (-80..80), camRollDeg (Kamerakippung seitlich in Grad, bei geraden Fotos ~0), fovDeg (typ. 35..55), surfaceType, groundDetected, confidence, note.
 
-      const normPointSchema = {
-        type: Type.OBJECT,
-        properties: {
-          u: { type: Type.NUMBER },
-          v: { type: Type.NUMBER },
-        },
-        required: ["u", "v"],
-      };
+ANTWORTFORMAT (zwingend): Antworte AUSSCHLIESSLICH mit einem einzigen validen JSON-Objekt OHNE Markdown-Codeblöcke. Fields: groundDetected (bool), surfaceType (string), groundQuadNorm (array of {u,v}), xAxisLines (array of {p1:{u,v},p2:{u,v}}), yAxisLines (same), verticalEdge ({p1:{u,v},p2:{u,v}}), placementOriginNorm ({u,v}), placementDistanceM (number), cameraHeightMm (number), referenceObjects (array of {label,p1,p2,axisKind,realSizeMm,elevationMm,distanceFromCameraM,confidence}), estimatedWidthMm (number), horizonYNorm (number), camPitchDeg (number), camYawDeg (number), camRollDeg (number), fovDeg (number), confidence (number), note (string).`;
 
-      const segmentSchema = {
-        type: Type.OBJECT,
-        properties: {
-          p1: normPointSchema,
-          p2: normPointSchema,
-        },
-        required: ["p1", "p2"],
-      };
-
-      const groundSchema = {
-        type: Type.OBJECT,
-        properties: {
-          groundDetected: { type: Type.BOOLEAN },
-          surfaceType: { type: Type.STRING },
-          groundQuadNorm: {
-            type: Type.ARRAY,
-            items: normPointSchema,
-          },
-          xAxisLines: {
-            type: Type.ARRAY,
-            items: segmentSchema,
-          },
-          yAxisLines: {
-            type: Type.ARRAY,
-            items: segmentSchema,
-          },
-          verticalEdge: segmentSchema,
-          placementOriginNorm: normPointSchema,
-          placementDistanceM: { type: Type.NUMBER },
-          cameraHeightMm: { type: Type.NUMBER },
-          referenceObjects: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                label: { type: Type.STRING },
-                p1: normPointSchema,
-                p2: normPointSchema,
-                axisKind: { type: Type.STRING },
-                realSizeMm: { type: Type.NUMBER },
-                elevationMm: { type: Type.NUMBER },
-                distanceFromCameraM: { type: Type.NUMBER },
-                confidence: { type: Type.NUMBER },
-              },
-              required: [
-                "label",
-                "p1",
-                "p2",
-                "axisKind",
-                "realSizeMm",
-                "elevationMm",
-                "distanceFromCameraM",
-                "confidence",
-              ],
+      const visionMessages: OrMessage[] = [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: promptText },
+            {
+              type: "image_url",
+              image_url: { url: `data:${imageMimeType};base64,${cleanedBase64}` },
             },
-          },
-          estimatedWidthMm: { type: Type.NUMBER },
-          horizonYNorm: { type: Type.NUMBER },
-          camPitchDeg: { type: Type.NUMBER },
-          camYawDeg: { type: Type.NUMBER },
-          camRollDeg: { type: Type.NUMBER },
-          fovDeg: { type: Type.NUMBER },
-          confidence: { type: Type.NUMBER },
-          note: { type: Type.STRING },
+          ],
         },
-        required: [
-          "groundDetected",
-          "surfaceType",
-          "groundQuadNorm",
-          "placementOriginNorm",
-          "placementDistanceM",
-          "cameraHeightMm",
-          "referenceObjects",
-          "estimatedWidthMm",
-          "horizonYNorm",
-          "camPitchDeg",
-          "camYawDeg",
-          "camRollDeg",
-          "fovDeg",
-          "confidence",
-          "note",
-        ],
-      };
+      ];
 
-      const response = await generateContentWithRetry(
-        ai,
-        (model, allowThinking) => ({
-          model,
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType: imageMimeType,
-                  data: cleanedBase64,
-                },
-              },
-              { text: promptText },
-            ],
-          },
-          config: {
-            ...(allowThinking
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } }
-              : {}),
-            responseMimeType: "application/json",
-            responseSchema: groundSchema,
-          },
-        }),
-        { primaryTimeoutMs: 26000 }
-      );
+      const responseText = await openRouterChat(visionMessages, {
+        models: VISION_MODEL_CHAIN,
+        timeoutMs: 30000,
+        maxTokens: 3000,
+      });
 
-      const rawText = (response.text ?? "")
+      const rawText = responseText
         .trim()
         .replace(/^```(?:json)?\s*/i, "")
         .replace(/\s*```$/i, "")
@@ -976,15 +689,16 @@ AUFGABE 3 — Kamera & Schätzung:
     } catch (err: unknown) {
       console.error("Fehler bei /api/cad/photo-ground-detect:", err);
       const message = err instanceof Error ? err.message : "Unbekannter Serverfehler";
-      const code = getGeminiErrorCode(err);
-      const status = code === 403 ? 403 : code === 429 ? 429 : code === 503 ? 503 : 500;
-      res.status(status).json({
+      const status = openRouterStatus(err);
+      const httpStatus =
+        status === 401 || status === 403 ? 403 : status === 429 ? 429 : status === 503 ? 503 : 500;
+      res.status(httpStatus).json({
         error:
-          status === 403
-            ? "Zugriff verweigert (GEMINI_API_KEY ungültig oder fehlend)."
-            : status === 429
+          httpStatus === 403
+            ? "Zugriff verweigert (OPENROUTER_API_KEY ungültig oder fehlend)."
+            : httpStatus === 429
             ? "Anfragelimit erreicht. Bitte kurz warten."
-            : status === 503
+            : httpStatus === 503
             ? "KI-Dienst vorübergehend ausgelastet. Bitte erneut versuchen."
             : `Bodenerkennung fehlgeschlagen: ${message}`,
       });
