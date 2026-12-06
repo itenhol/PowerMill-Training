@@ -2966,6 +2966,13 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
   const [aiVerification, setAiVerification] = useState<AiVerificationReport | null>(null);
   const [aiBarOpen, setAiBarOpen] = useState<boolean>(false);
 
+  // Pre-Warm: Render-Backend beim Mount + beim Oeffnen der KI-Bar wecken.
+  // Free-Plan faellt nach 15min Idle runter (Cold-Start ~60s); das Pingen
+  // happens fire-and-forget, damit beim echten Zeichnen kein Cold-Start bleibt.
+  useEffect(() => {
+    fetch("https://powermill-cad-ai.onrender.com/api/health", { cache: "no-store" }).catch(() => {});
+  }, [aiBarOpen]);
+
   // SketchUp JSON & Multi-CAD file import state/refs
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
   const cadImportInputRef = useRef<HTMLInputElement | null>(null);
