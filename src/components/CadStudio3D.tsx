@@ -21327,7 +21327,7 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
         };
 
         const runAiDrawFetch = async (): Promise<{ resp: globalThis.Response; rawText: string; data: AiDrawResp | null }> => {
-          // KI-Zeichenfunktion via Render-Backend (Gemini) — PowerMill-Assistent laeuft NICHT hier
+          // KI-Zeichenfunktion via Render-Backend (OpenRouter/Ernie) — PowerMill-Assistent laeuft NICHT hier
           const res = await fetch("https://powermill-cad-ai.onrender.com/api/cad/ai-draw", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -22243,7 +22243,7 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
           <button
             type="button"
             onClick={() => setAiBarOpen((v) => !v)}
-            title="KI-Zeichenassistent öffnen: Wunsch eingeben, Gemini konstruiert das CAD-Modell"
+            title="KI-Zeichenassistent öffnen: Wunsch eingeben, die KI konstruiert das CAD-Modell"
             className="inline-flex items-center gap-1.5 rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
           >
             <Sparkles className="h-3.5 w-3.5 text-amber-600" />
