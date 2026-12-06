@@ -2965,6 +2965,10 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiVerification, setAiVerification] = useState<AiVerificationReport | null>(null);
   const [aiBarOpen, setAiBarOpen] = useState<boolean>(false);
+  // Fortschrittsinfo für den Bediener während der KI-Modellerstellung
+  const [aiElapsed, setAiElapsed] = useState<number>(0);
+  // Vollbild für die 3D-Ansicht
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
   // Pre-Warm: Render-Backend beim Mount + beim Oeffnen der KI-Bar wecken.
   // Free-Plan faellt nach 15min Idle runter (Cold-Start ~60s); das Pingen
@@ -2972,6 +2976,25 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
   useEffect(() => {
     fetch("https://powermill-cad-ai.onrender.com/api/health", { cache: "no-store" }).catch(() => {});
   }, [aiBarOpen]);
+
+  // Elapsed-Timer während KI-Busy:informiert den Bediener, wie lange schon
+  // gearbeitet wird (der Server probiert bei Bedarf mehrere Modelle durch).
+  useEffect(() => {
+    if (!aiBusy) {
+      setAiElapsed(0);
+      return;
+    }
+    setAiElapsed(0);
+    const t = setInterval(() => setAiElapsed((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [aiBusy]);
+
+  // Vollbild-Status synchron halten (Button, Esc oder Browser-Seite).
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(!!document.fullscreenElement);
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
 
   // SketchUp JSON & Multi-CAD file import state/refs
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
@@ -21230,6 +21253,18 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
     };
   };
 
+  // Vollbild für die 3D-Ansicht umschalten: der Viewport füllt den gesamten
+  // Browser-Bildschirm (Esc oder gleicher Button beendet ihn wieder).
+  const toggleFullscreen = useCallback(() => {
+    const el = mountRef.current;
+    if (!el) return;
+    if (!document.fullscreenElement) {
+      void el.requestFullscreen?.().catch(() => {});
+    } else {
+      void document.exitFullscreen?.().catch(() => {});
+    }
+  }, []);
+
   const handleAiDrawSubmit = useCallback(
     async (overridePrompt?: string) => {
       const promptText = (overridePrompt ?? aiPrompt).trim();
@@ -22214,6 +22249,15 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
             <Sparkles className="h-3.5 w-3.5 text-amber-600" />
             KI-Zeichnen
           </button>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            title={isFullscreen ? "Vollbild verlassen (Esc)" : "3D-Ansicht im Vollbild anzeigen (beenden mit Esc)"}
+            className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+            Vollbild
+          </button>
           <div className="inline-flex items-center overflow-hidden rounded border border-sky-300 bg-white shadow-xs">
             <select
               aria-label="Import-Modus"
@@ -22437,6 +22481,21 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
               <X className="h-3.5 w-3.5" />
             </button>
           </form>
+          {aiBusy && (
+            <div className="mt-2 flex items-center gap-2 rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-900">
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-amber-600" />
+              <span>
+                {aiElapsed < 6
+                  ? "KI generiert CAD-Modell…"
+                  : aiElapsed < 14
+                  ? "Modellantwort wird verarbeitet…"
+                  : aiElapsed < 22
+                  ? "Geometrie wird validiert…"
+                  : "Großes Modell – bitte noch kurz warten…"}
+              </span>
+              <span className="ml-auto shrink-0 tabular-nums text-amber-700">{aiElapsed}s</span>
+            </div>
+          )}
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
             <span className="font-semibold text-amber-900">Beispiele:</span>
             {[
