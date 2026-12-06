@@ -13049,7 +13049,7 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
 
       try {
         const { base64, mimeType } = compressPhotoForDetection(img);
-        const res = await fetch("/api/cad/photo-ground-detect", {
+        const res = await fetch("https://powermill-cad-ai.onrender.com/api/cad/photo-ground-detect", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ imageBase64: base64, mimeType }),
@@ -21285,8 +21285,16 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
         };
 
         const runAiDrawFetch = async (): Promise<{ resp: globalThis.Response; rawText: string; data: AiDrawResp | null }> => {
-          // Für statische App: direkt lokale Generierung verwenden (kein Server-Endpunkt verfügbar)
-          return generateLocalAiResponse(promptText);
+          // KI-Zeichenfunktion via Render-Backend (Gemini) — PowerMill-Assistent laeuft NICHT hier
+          const res = await fetch("https://powermill-cad-ai.onrender.com/api/cad/ai-draw", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ prompt: promptText, existingSummary }),
+          });
+          const rawText = await res.text();
+          let data: AiDrawResp | null = null;
+          try { data = JSON.parse(rawText); } catch { data = null; }
+          return { resp: res, rawText, data };
         };
 
         let { resp, rawText, data } = await runAiDrawFetch();
