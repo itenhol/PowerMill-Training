@@ -12,7 +12,7 @@ REPO="https://github.com/itenhol/PowerMill-Training"
 BRANCH="main"
 NAME="powermill-cad-ai"
 API="https://api.render.com/v1"
-BUILD_CMD='npm install --include=dev && npx esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server-build.mjs'
+BUILD_CMD='mv package.json package.json.bak && npm install --no-save --no-audit --no-fund express@^5.3.0 dotenv@^17.2.3 @google/genai@^3.3.0 esbuild@^0.28.2 && mv package.json.bak package.json && npx esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server-build.mjs'
 START_CMD='node server-build.mjs'
 URL="https://$NAME.onrender.com"
 PY=/usr/bin/python3.12
@@ -92,7 +92,12 @@ for i in $(seq 1 48); do
 import json,sys
 d=json.load(sys.stdin)
 items=d if isinstance(d,list) else d.get('deploys',[])
-print(items[0].get('status','?') if items else '?')
+if items:
+    it=items[0]
+    dep=it.get('deploy',it)
+    print(dep.get('status','?'))
+else:
+    print('?')
 " 2>/dev/null || echo '?')
   echo "  [$i] Deploy-Status: $STATUS"
   case "$STATUS" in
