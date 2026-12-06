@@ -21,8 +21,10 @@ const isProduction = process.env.NODE_ENV === "production";
 // ---------------------------------------------------------------------------
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 
-// Gezeichnetes CAD-JSON: stärkstes Free-Modell zuerst, dann schnellere Fallbacks.
+// Gezeichnetes CAD-JSON: schnellstes valides Modell zuerst, dann Fallbacks.
+// Ernie 5.5 Flash: ~2-4s, korrekte Tisch-Geometrie (3/3 Läufe), free, 1M ctx.
 const DRAW_MODEL_CHAIN = [
+  "baidu/ernie-5.5-flash-preview:free",
   "nvidia/nemotron-3-ultra-550b-a55b:free",
   "nvidia/nemotron-3.5-lightning:free",
   "liquid/lfm-3-1.7b:free",
