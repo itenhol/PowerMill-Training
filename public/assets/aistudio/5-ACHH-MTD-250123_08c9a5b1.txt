@@ -1,0 +1,91 @@
+<?xml version="1.0" ?>
+
+<!-- WEIRAN WORKINGROOM QQ276808427-->
+
+<machine xmlns="x-schema:PowermillMachineTool" POST="pmpMultiaxis.">
+
+  <!-- Where things are attached to the machine -->
+  <table_attach_point PART="table" X="-852" Y="-1900" Z="0" />
+  <head_attach_point PART="head" X="-1233.486121121" Y="3070.345677973" Z="856.954449553
+ " I="0" J="0" K="1" />
+  
+  
+ <!-- Static parts--> 
+  <machine_part NAME="CHUANG SHEN">
+    <model_list>
+          <dmt_file>
+            <path FILE="5-ACHH-MTD-250123/CS.dmt" />
+            <rgb R="134" G="134" B="134" />
+          </dmt_file> 
+        </model_list>
+  </machine_part>
+    
+   
+
+  <!-- The head -->
+      <machine_part NAME="Y_AXIS">
+        <axis>
+          <control_info ADDRESS="Y" VALUE="0" MIN="-5800" MAX="0"/>
+          <simple_linear I="0" J="1" K="0" />
+        </axis>
+		<model_list>
+          <dmt_file>
+            <path FILE="5-ACHH-MTD-250123/Y.dmt" />
+            <rgb R="237" G="143" B="239" />
+          </dmt_file>
+        </model_list>
+		<machine_part NAME="X_AXIS">
+        <axis>
+          <control_info ADDRESS="X" VALUE="0" MIN="0" MAX="2450"/>
+          <simple_linear I="1" J="0" K="0" />
+        </axis>
+		<model_list>
+          <dmt_file>
+            <path FILE="5-ACHH-MTD-250123/X.dmt" />
+            <rgb R="153" G="230" B="224" />
+          </dmt_file>
+        </model_list>
+		<machine_part NAME="Z_AXIS">
+        <axis>
+          <control_info ADDRESS="Z" VALUE="0" MIN="-800" MAX="0"/>
+          <simple_linear I="0" J="0" K="1" />
+        </axis>
+        <model_list>
+          <dmt_file>
+            <path FILE="5-ACHH-MTD-250123/Z.dmt" />
+            <rgb R="172" G="230" B="153" />
+          </dmt_file>
+        </model_list>
+	<machine_part NAME="C_AXIS">
+    <axis>
+      <control_info ADDRESS="C" VALUE="0" MIN="-360" MAX="360"/>
+      <simple_rotary X=" -1216.486" Y="3070.345" Z="1634.9" I="0" J="0" K="1" />
+    </axis>
+    <model_list>
+      <dmt_file>
+        <path FILE="5-ACHH-MTD-250123/C.dmt" />
+        <rgb R="255" G="255" B="0" />
+      </dmt_file>
+    </model_list>
+	<machine_part NAME="A_AXIS">
+    <axis>
+      <control_info ADDRESS="A" VALUE="0" MIN="-91" MAX="91"/>
+      <simple_rotary X=" -1136.986" Y="3070.345" Z="1007.954" I="1" J="0" K="0" />
+    </axis>
+    <model_list>
+      <dmt_file>
+        <path FILE="5-ACHH-MTD-250123/A.dmt" />
+        <rgb R="173" G="147" B="236" />
+      </dmt_file>
+    </model_list>
+        <machine_part NAME="head" />
+      </machine_part>
+   </machine_part>
+ </machine_part>
+</machine_part>	
+</machine_part>	
+  <!-- The table -->
+
+      <machine_part NAME="table"/>
+
+</machine>

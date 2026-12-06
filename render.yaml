@@ -1,0 +1,16 @@
+# Render Blueprint fuer das CAD-KI-Backend (Gemini Vision) — Repo: itenhol/PowerMill-Training
+# Service wird per API angelegt (deploy_render.sh) oder als Blueprint aus dieser Datei.
+services:
+  - type: web
+    name: powermill-cad-ai
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm install --include=dev && npx esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server-build.mjs
+    startCommand: node server-build.mjs
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GEMINI_API_KEY
+        sync: false # wird per API oder im Render-Dashboard gesetzt (nie im Repo!)

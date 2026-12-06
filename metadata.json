@@ -1,0 +1,6 @@
+{
+  "name": "PowerMill 2022 Trainingsstudio",
+  "description": "Interaktive Trainingsanwendung für Autodesk PowerMill 2022 mit Tutorials zur Werkzeugwegberechnung, praktischen Übungen im Parameter-Simulator und Live-Bildschirm-Assistent auf Deutsch.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
