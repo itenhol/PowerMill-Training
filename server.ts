@@ -222,6 +222,10 @@ async function createServer() {
         activeMaterial?: string;
         activeFinish?: string;
         existingSummary?: string;
+        // Detaillierter Zustand der vorhandenen Szene (Element-Liste) für iteratives Editieren
+        existingScene?: Array<Record<string, unknown>> | null;
+        // Kontext einer Rückfragen-Fortsetzung (Nutzer antwortet auf eine KI-Frage)
+        context?: { previousPrompt?: string; previousQuestion?: string } | null;
       };
       const prompt = (body.prompt ?? "").trim();
       if (!prompt) {
@@ -299,14 +303,17 @@ Verfügbare Material-IDs (passe sie präzise an den Benutzerwunsch an):
 - Weichholz: "fichte", "laerche", "kiefer", "zirbe"
 - Platten/Metall: "birke_multiplex", "dreischicht_fichte", "osb", "mdf", "mdf_schwarz", "dekorspan_weiss", "dekorspan_anthrazit", "alu", "edelstahl", "messing", "stahl"
 
-Szene-Aktion:
+Szene-Aktion (WAHLE GENAU DIESE AKTION):
 - Bei "alles löschen" / "Szene leeren": action="clear_all", alle 6 Listen [].
-- Sonst action="add_elements". Maximal 22 Elemente insgesamt, alle Koordinaten präzise berechnet.
+- Bei einem NEUEN, unabhängigen Aufbau auf eine (leere) Szene: action="add_elements". Maximal 22 Elemente insgesamt.
+- ITERATIVES EDITIEREN (die Szene hat schon Inhalte und der Nutzer will etwas BESTEHENDES verändern — z.B. "mach die Löcher größer", "füge ein Loch hinzu", "ändere die Höhe", "verschiebe X", "eliminiere Y"): action="replace_scene". Gib dabei die VOLLSTÄNDIGE gewünschte Szene zurück: ALLE Elemente, die bleiben sollen (unverändert oder angepasst) PLUS die Änderungen. Nichts vergessen, was erhalten bleiben soll — die Szene wird sonst überschrieben.
+- RÜCKFRAGE (nur wenn der Wunsch wirklich unklar genug ist — z.B. fehlende entscheidende Maße, widersprüchliche Angaben, unklare Bezugsobjekte): action="ask" und fülle das Feld "question" mit EINER kurzen, konkreten deutschen Rückfrage. Rate NICHT blind. Wenn der Wunsch aber eindeutig umsetzbar ist, Frage NICHT nach — dann liefern.
 
 ANTWORTFORMAT (zwingend, sonst Ungültig):
 Antworte AUSSCHLIESSLICH mit einem einzigen validen JSON-Objekt OHNE Markdown-Codeblöcke, OHNE Präfix/Suffix-Kommentare. Das Objekt MUSS diese Felder exakt enthalten:
 {
-  "action": "add_elements" | "clear_all",
+  "action": "add_elements" | "replace_scene" | "clear_all" | "ask",
+  "question": "<nur bei action=ask: kurze konkrete Rückfrage, sonst leer>",
   "assemblyMode": "single_component" | "multi_part",
   "componentName": "<deutsch>",
   "description": "<kurze deutsche Beschreibung>",
@@ -320,10 +327,57 @@ Antworte AUSSCHLIESSLICH mit einem einzigen validen JSON-Objekt OHNE Markdown-Co
 }
 Nicht benötigte Listen sind leere Arrays []. Alle Zahlen in Millimetern.`;
 
+      // Kompakte Serialisierung des vorhandenen Szenen-Zustands für iteratives Editieren.
+      // Das Modell soll wissen, welche Elemente existieren, um sie zu erhalten/verändert
+      // zurückgeben zu können (action="replace_scene").
+      const serializeScene = (
+        scene: Array<Record<string, unknown>> | null | undefined
+      ): string => {
+        if (!Array.isArray(scene) || scene.length === 0) return "";
+        const num = (v: unknown): number | undefined => {
+          const n = Number(v);
+          return Number.isFinite(n) ? Math.round(n * 10) / 10 : undefined;
+        };
+        const lines: string[] = [];
+        const capped = scene.slice(0, 30);
+        for (const el of capped) {
+          const kind = String(el.kind ?? "?");
+          const name = String(el.name ?? el.partName ?? "?");
+          const mat = el.materialId != null ? ` Mat=${String(el.materialId)}` : "";
+          let desc: string;
+          if (kind === "box") {
+            desc =
+              `Box "${name}" Origin=(${num(el.originX)},${num(el.originY)},${num(el.originZ)}) ` +
+              `Groesse=(${num(el.sizeX)}x${num(el.sizeY)}x${num(el.sizeZ)})` +
+              `${el.isHole ? " (HOLE/Tasche)" : ""}${mat}`;
+          } else if (kind === "cylinder") {
+            desc =
+              `Zylinder "${name}" Center=(${num(el.centerX)},${num(el.centerY)},${num(el.centerZ)}) ` +
+              `Normal=(${num(el.normalX)},${num(el.normalY)},${num(el.normalZ)}) r=${num(el.radiusMm)} h=${num(el.heightMm)}` +
+              `${el.isHole ? " (HOLE)" : ""}${el.isThrough ? " DURCHGANG" : ""}` +
+              `${el.countersinkDiaMm ? ` SENKUNG Ø${num(el.countersinkDiaMm)} x ${num(el.countersinkAngleDeg) ?? 90}°` : ""}${mat}`;
+          } else {
+            desc = `${kind} "${name}"${mat}`;
+          }
+          lines.push("- " + desc);
+        }
+        if (scene.length > capped.length) {
+          lines.push(`- ... und ${scene.length - capped.length} weitere Elemente`);
+        }
+        return lines.join("\n");
+      };
+
+      const sceneText = serializeScene(body.existingScene);
       const contextText = [
         body.activeMaterial ? `Aktives Standardmaterial: ${body.activeMaterial}` : "",
         body.activeFinish ? `Aktive Oberfläche: ${body.activeFinish}` : "",
         body.existingSummary ? `Bereits vorhandene Szene: ${body.existingSummary}` : "",
+        sceneText
+          ? `AKTUELLER SZENEN-ZUSTAND (vorhandene Elemente — bei action="replace_scene" MUSS alles erhalten bleiben, was nicht geändert werden soll):\n${sceneText}`
+          : "",
+        body.context?.previousQuestion
+          ? `RÜCKFRAGEN-KONTEXT: Du hast zuvor nachgefragt: "${body.context.previousQuestion}". Die aktuelle Eingabe des Nutzers ist die Antwort darauf.`
+          : "",
       ]
         .filter(Boolean)
         .join("\n");
@@ -390,6 +444,24 @@ Nicht benötigte Listen sind leere Arrays []. Alle Zahlen in Millimetern.`;
           assemblyMode: "single_component",
           componentName: parsed.componentName || "Szene geleert",
           description: parsed.description || "Alle Elemente auf Wunsch gelöscht",
+          makeComponent: false,
+          elements: [],
+        });
+        return;
+      }
+
+      // Rückfrage der KI: wenn sie den Wunsch für unklar hält, fragt sie nach statt zu raten.
+      if (parsed.action === "ask") {
+        const question =
+          (typeof (parsed as { question?: unknown }).question === "string" &&
+            (parsed as { question: string }).question.trim()) ||
+          "Könnten Sie Ihren Wunsch bitte präzisieren (z.B. Maße, Position, welche Teile betroffen sind)?";
+        res.json({
+          action: "ask",
+          question,
+          assemblyMode: "single_component",
+          componentName: parsed.componentName || "",
+          description: parsed.description || "",
           makeComponent: false,
           elements: [],
         });
@@ -490,7 +562,8 @@ AUFGABE: Gib ein vollständig korrigiertes CAD-JSON zurück, das ALLE oben genan
       }
 
       res.json({
-        action: "add_elements",
+        // replace_scene wird durchgereicht, damit das Frontend die Szene ersetzt (iteratives Editieren)
+        action: parsed.action === "replace_scene" ? "replace_scene" : "add_elements",
         assemblyMode:
           repairedPayload.assemblyMode === "multi_part" ? "multi_part" : "single_component",
         componentName: repairedPayload.componentName || "KI_Bauteil",

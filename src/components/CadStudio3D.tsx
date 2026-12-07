@@ -2978,6 +2978,11 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
   const [aiPrompt, setAiPrompt] = useState<string>("");
   const [aiBusy, setAiBusy] = useState<boolean>(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  // Rückfrage der KI (action="ask"): wenn gesetzt, zeigt das Panel die Frage und
+  // die nächste Eingabe des Nutzers wird als Antwort mit Kontext gesendet.
+  const [aiQuestion, setAiQuestion] = useState<string | null>(null);
+  // Letzter Nutzer-Wunsch (für den Rückfrage-Kontext bei der Antwort)
+  const [aiLastPrompt, setAiLastPrompt] = useState<string>("");
   const [aiVerification, setAiVerification] = useState<AiVerificationReport | null>(null);
   const [aiBarOpen, setAiBarOpen] = useState<boolean>(false);
   // Fortschrittsinfo für den Bediener während der KI-Modellerstellung
@@ -21413,9 +21418,54 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
             ? `${doc.solids.length} Körper, Gesamtbereich X=${bounds.minX.toFixed(0)}..${bounds.maxX.toFixed(0)} mm, Y=${bounds.minY.toFixed(0)}..${bounds.maxY.toFixed(0)} mm`
             : "Leere Szene";
 
+        // Detaillierter Szenen-Zustand für iteratives Editieren (action="replace_scene").
+        // Das Modell soll die vorhandenen Elemente sehen und können sie erhalten/verändern.
+        type SceneSolid = (typeof doc.solids)[number];
+        const serializeSolidForScene = (s: SceneSolid): Record<string, unknown> => {
+          if (s.kind === "box") {
+            return {
+              kind: "box",
+              name: s.name,
+              originX: s.origin.x,
+              originY: s.origin.y,
+              originZ: s.origin.z,
+              sizeX: s.sizeX,
+              sizeY: s.sizeY,
+              sizeZ: s.sizeZ,
+              isHole: !!s.isHole,
+              materialId: s.materialId,
+            };
+          }
+          if (s.kind === "cylinder") {
+            return {
+              kind: "cylinder",
+              name: s.name,
+              centerX: s.center.x,
+              centerY: s.center.y,
+              centerZ: s.center.z,
+              normalX: s.normal.x,
+              normalY: s.normal.y,
+              normalZ: s.normal.z,
+              radiusMm: s.radiusMm,
+              heightMm: s.heightMm,
+              isHole: s.isHole,
+              isThrough: s.isThrough,
+              countersinkDiaMm: s.countersinkDiaMm,
+              countersinkAngleDeg: s.countersinkAngleDeg,
+              materialId: s.materialId,
+            };
+          }
+          // extruded_shape / brep / loft: nur Typ + Name (keine präzise Rekonstruktion möglich)
+          return { kind: s.kind, name: s.name, materialId: s.materialId };
+        };
+        const existingScene = doc.solids
+          .filter((s) => !s.hidden)
+          .map(serializeSolidForScene);
+
         type AiDrawResp = {
           error?: string;
-          action?: "add_elements" | "clear_all";
+          action?: "add_elements" | "clear_all" | "replace_scene" | "ask";
+          question?: string;
           assemblyMode?: "single_component" | "multi_part";
           componentName?: string;
           description?: string;
@@ -21429,7 +21479,15 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
           const res = await fetch("https://powermill-cad-ai.onrender.com/api/cad/ai-draw", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ prompt: promptText, existingSummary }),
+            body: JSON.stringify({
+              prompt: promptText,
+              existingSummary,
+              existingScene,
+              // Wenn die KI zuvor eine Rückfrage gestellt hat, ist diese Eingabe die Antwort darauf
+              context: aiQuestion
+                ? { previousPrompt: aiLastPrompt, previousQuestion: aiQuestion }
+                : undefined,
+            }),
           });
           const rawText = await res.text();
           let data: AiDrawResp | null = null;
@@ -21465,6 +21523,15 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
           setStatusMessage(
             "KI-Befehl ausgeführt: Alle Elemente, Skizzen und Komponenten wurden gelöscht."
           );
+          return;
+        }
+        // Rückfrage der KI: Frage anzeigen, letzten Wunsch merken, Eingabefeld für die Antwort leeren.
+        if (data.action === "ask") {
+          setAiQuestion(data.question || "Könnten Sie Ihren Wunsch bitte präzisieren?");
+          setAiLastPrompt(promptText);
+          setAiVerification(null);
+          setAiPrompt("");
+          setStatusMessage("Die KI stellt eine Rückfrage – bitte beantworten Sie diese.");
           return;
         }
         const rawElements = Array.isArray(data.elements) ? data.elements : [];
@@ -21883,8 +21950,12 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
           return;
         }
 
+        // replace_scene = iteratives Editieren: die KI gibt die komplette (geänderte) Szene zurück → Szene ersetzen
+        const replaceMode = data.action === "replace_scene";
         const placeOffsetX =
-          !editingCompInfo && doc.solids.length > 0 ? Math.max(0, bounds.maxX + 120) : 0;
+          !replaceMode && !editingCompInfo && doc.solids.length > 0
+            ? Math.max(0, bounds.maxX + 120)
+            : 0;
 
         let firstCreatedInstId: string | undefined = singleInstId;
         const createdDefsCount = isMultiPart ? partDefMap.size : useSingleComp ? 1 : 0;
@@ -21944,9 +22015,11 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
             }
             return {
               ...prev,
-              componentDefs: [...prev.componentDefs, ...newDefs],
-              componentInstances: [...prev.componentInstances, ...newInsts],
-              solids: [...prev.solids, ...builtSolids],
+              componentDefs: replaceMode ? newDefs : [...prev.componentDefs, ...newDefs],
+              componentInstances: replaceMode
+                ? newInsts
+                : [...prev.componentInstances, ...newInsts],
+              solids: replaceMode ? builtSolids : [...prev.solids, ...builtSolids],
             };
           }
 
@@ -21973,9 +22046,11 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
             };
             return {
               ...prev,
-              componentDefs: [...prev.componentDefs, newDef],
-              componentInstances: [...prev.componentInstances, newInst],
-              solids: [...prev.solids, ...builtSolids],
+              componentDefs: replaceMode ? [newDef] : [...prev.componentDefs, newDef],
+              componentInstances: replaceMode
+                ? [newInst]
+                : [...prev.componentInstances, newInst],
+              solids: replaceMode ? builtSolids : [...prev.solids, ...builtSolids],
             };
           }
 
@@ -22014,7 +22089,9 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
           );
           return {
             ...prev,
-            solids: [...prev.solids, ...shiftedSolids],
+            componentDefs: replaceMode ? [] : prev.componentDefs,
+            componentInstances: replaceMode ? [] : prev.componentInstances,
+            solids: replaceMode ? shiftedSolids : [...prev.solids, ...shiftedSolids],
           };
         });
 
@@ -22023,12 +22100,15 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
         } else if (builtSolids[0]) {
           setSelection({ type: "solid", id: builtSolids[0].id });
         }
+        setAiQuestion(null); // offene Rückfrage ist erledigt (gezeichnet/aktualisiert)
         setAiVerification(data.verification ?? null);
         const verifNote = data.verification?.summaryText
           ? ` — ${data.verification.summaryText}`
           : "";
         setStatusMessage(
-          (createdDefsCount > 1
+          (replaceMode
+            ? `Modell aktualisiert: „${data.componentName || promptText}“ (${builtSolids.length} CAD-Elemente)`
+            : createdDefsCount > 1
             ? `KI-Baugruppe erstellt: „${data.componentName || promptText}“ (${createdDefsCount} Einzelkomponenten, ${builtSolids.length} CAD-Körper)`
             : `KI-Zeichnung erstellt: „${data.componentName || promptText}“ (${builtSolids.length} CAD-Elemente)`) +
             verifNote
@@ -22044,7 +22124,17 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
         setAiBusy(false);
       }
     },
-    [activeFinish, activeMaterial, aiBusy, aiPrompt, commitDoc, doc, editingCompInfo]
+    [
+      activeFinish,
+      activeMaterial,
+      aiBusy,
+      aiPrompt,
+      aiQuestion,
+      aiLastPrompt,
+      commitDoc,
+      doc,
+      editingCompInfo,
+    ]
   );
 
   const handleSendToPowerMill = () => {
@@ -22560,7 +22650,11 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
               type="text"
               value={aiPrompt}
               onChange={(e) => setAiPrompt(e.target.value)}
-              placeholder='Wunsch eingeben, z.B. "Eichenplatte 800×400×28 mm mit R30 Ecken und 4× Ø8mm Eckbohrungen"'
+              placeholder={
+                aiQuestion
+                  ? "Antwort auf die Rückfrage der KI eingeben…"
+                  : 'Wunsch eingeben, z.B. "Eichenplatte 800×400×28 mm mit R30 Ecken und 4× Ø8mm Eckbohrungen"'
+              }
               className="min-w-[260px] flex-1 rounded border border-amber-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-amber-600 focus:outline-none"
             />
             <button
@@ -22626,6 +22720,27 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
             <p className="mt-1.5 rounded border border-red-300 bg-red-50 px-2.5 py-1 text-[11px] font-medium text-red-800">
               {aiError}
             </p>
+          )}
+          {aiQuestion && (
+            <div className="mt-1.5 rounded border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-[11px] text-sky-950">
+              <div className="flex items-start gap-1.5">
+                <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-600" />
+                <div className="space-y-1">
+                  <p className="font-semibold">Die KI fragt nach:</p>
+                  <p>{aiQuestion}</p>
+                  <p className="text-[10px] opacity-75">
+                    Antworte einfach unten — die KI ordnet deine Antwort dem vorherigen Wunsch zu.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setAiQuestion(null)}
+                    className="rounded border border-sky-300 bg-white px-2 py-0.5 text-[10px] font-medium text-sky-800 hover:bg-sky-100 cursor-pointer"
+                  >
+                    Rückfrage verwerfen
+                  </button>
+                </div>
+              </div>
+            </div>
           )}
           {aiVerification && (
             <div
