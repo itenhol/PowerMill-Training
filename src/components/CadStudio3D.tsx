@@ -3143,6 +3143,9 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
 
   // Three.js Refs
   const mountRef = useRef<HTMLDivElement | null>(null);
+  // Wrapper um Toolbar + Workspace + Fusszeile — wird im Vollbild
+  // vollbildgemacht, damit Steuerelemente und Fusszeile sichtbar bleiben.
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
   const threeRef = useRef<{
     renderer: THREE.WebGLRenderer;
     scene: THREE.Scene;
@@ -21356,10 +21359,11 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
     };
   };
 
-  // Vollbild für die 3D-Ansicht umschalten: der Viewport füllt den gesamten
-  // Browser-Bildschirm (Esc oder gleicher Button beendet ihn wieder).
+  // Vollbild für den gesamten Arbeitsbereich umschalten: Toolbar, 3D-Viewport,
+  // Steuerelemente und Fusszeile bleiben sichtbar, damit sich weiter zeichnen lässt
+  // (Esc oder gleicher Button beendet ihn wieder).
   const toggleFullscreen = useCallback(() => {
-    const el = mountRef.current;
+    const el = workspaceRef.current ?? mountRef.current;
     if (!el) return;
     if (!document.fullscreenElement) {
       void el.requestFullscreen?.().catch(() => {});
@@ -22401,7 +22405,14 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
 
   return (
     <>
-      <div className="mx-auto max-w-[1600px] px-4 py-4 print:hidden">
+      <div
+        ref={workspaceRef}
+        className={
+          isFullscreen
+            ? "flex h-full w-full flex-col overflow-hidden bg-slate-100 px-4 py-4 print:hidden"
+            : "mx-auto max-w-[1600px] px-4 py-4 print:hidden"
+        }
+      >
       {/* Top Action Bar */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-2.5 shadow-sm">
         <div className="flex flex-wrap items-center gap-2">
@@ -22450,7 +22461,7 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
           <button
             type="button"
             onClick={toggleFullscreen}
-            title={isFullscreen ? "Vollbild verlassen (Esc)" : "3D-Ansicht im Vollbild anzeigen (beenden mit Esc)"}
+            title={isFullscreen ? "Vollbild verlassen (Esc)" : "Arbeitsbereich im Vollbild: 3D-Ansicht + Steuerelemente + Fusszeile (beenden mit Esc)"}
             className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
           >
             <Maximize2 className="h-3.5 w-3.5" />
@@ -23416,7 +23427,7 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
       )}
 
       {/* Main 3-Column Non-Overlapping CAD Workspace: Tool Rail | WebGL Canvas | Inspector */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-stretch">
+      <div className={`flex flex-col gap-3 lg:flex-row lg:items-stretch ${isFullscreen ? "min-h-0 flex-1" : ""}`}>
         {/* Left SketchUp Tool Palette */}
         <aside
           aria-label="SketchUp Werkzeuge"
@@ -23504,7 +23515,7 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
         </aside>
 
         {/* Center Unobstructed WebGL CAD Viewport + Camera Strip + SketchUp VCB Bar */}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+        <div className={`flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm ${isFullscreen ? "min-h-0" : ""}`}>
           {/* Compact Camera & Quick Bore Strip */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-xs">
             <div className="flex flex-wrap items-center gap-1">
@@ -24413,7 +24424,11 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
                 dimensionTarget,
               });
             }}
-            className="relative h-[400px] w-full select-none cursor-crosshair lg:h-[465px]"
+            className={`relative w-full select-none cursor-crosshair ${
+              isFullscreen
+                ? "min-h-0 flex-1"
+                : "h-[400px] lg:h-[465px]"
+            }`}
           >
             {photoBg && photoBg.visible && !photoBg.orbitDetached && (
               <img
