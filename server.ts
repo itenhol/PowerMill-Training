@@ -22,9 +22,9 @@ const isProduction = process.env.NODE_ENV === "production";
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 
 // Gezeichnetes CAD-JSON: schnellstes valides Modell zuerst, dann Fallbacks.
-// Ernie 5.5 Flash: ~2-4s, korrekte Tisch-Geometrie (3/3 Läufe), free, 1M ctx.
+// 07.12.2026: Ernie :free bei OpenRouter eingestellt (HTTP 404) -> Nemotron-Ultra primaer
+// (Live-Test: JSON korrekt, ~1s). 404 wird in openRouterChat jetzt uebersprungen.
 const DRAW_MODEL_CHAIN = [
-  "baidu/ernie-5.5-flash-preview:free",
   "nvidia/nemotron-3-ultra-550b-a55b:free",
   "nvidia/nemotron-3.5-lightning:free",
   "liquid/lfm-3-1.7b:free",
@@ -92,6 +92,12 @@ async function openRouterChat(
         if (TRANSIENT_STATUS.includes(resp.status)) {
           lastErr = err;
           console.warn(`OpenRouter Versuch mit ${model} vorübergehend fehlgeschlagen (HTTP ${resp.status}), nächstes Modell.`);
+          continue;
+        }
+        if (resp.status === 404) {
+          // Modell nicht mehr verfügbar (z.B. Free-Tier eingestellt) -> naechstes Modell, nicht abbrechen.
+          lastErr = err;
+          console.warn(`OpenRouter ${model}: nicht verfügbar (HTTP 404), nächstes Modell.`);
           continue;
         }
         throw err; // Nicht-transient (401/403/400) -> sofort abbrechen
