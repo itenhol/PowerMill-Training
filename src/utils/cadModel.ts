@@ -738,6 +738,8 @@ export interface CadSolidCylinder {
   heightMm: number; // positive extrusion length along normal
   isHole: boolean; // true = machined bore/hole in workpiece; false = positive boss/dowel
   isThrough: boolean;
+  countersinkDiaMm?: number; // optional Senkung: Kopf-Ø an der Eintrittsfläche (nur bei Senkschraube)
+  countersinkAngleDeg?: number; // optional Senkung-Winkel (Default 90°)
   clippedByHoleIds?: string[];
   includeInCutlist?: boolean;
   materialId: CadMaterialId;

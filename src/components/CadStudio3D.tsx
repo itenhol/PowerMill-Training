@@ -1812,7 +1812,18 @@ function buildSolidWithHoleCutoutsGeometry(
         // Support perpendicular faces AND pitched/sloped roof faces (exact elliptical intersection!)
         if (Math.abs(dotHN) < 0.12) continue;
 
-        const rCut = Math.max(0.4, hs.radiusMm);
+        const csDiaVal = hs.countersinkDiaMm;
+        const hasCountersink =
+          csDiaVal !== undefined &&
+          Number.isFinite(csDiaVal) &&
+          csDiaVal > hs.radiusMm * 2;
+        // Eintrittsfläche (Bohranstart = center) weiter aufweiten, damit die Senkung sichtbar ist
+        const tHitCenter = dotCadVec(subCadVec(origin, hs.center), n) / dotHN;
+        const isCountersinkEntry = hasCountersink && Math.abs(tHitCenter) < 1.0;
+        const rCut = Math.max(
+          0.4,
+          isCountersinkEntry ? (csDiaVal as number) / 2 : hs.radiusMm
+        );
         const steps = 64;
         const ellipse2D: THREE.Vector2[] = [];
         let insideCount = 0;
@@ -1828,7 +1839,11 @@ function buildSolidWithHoleCutoutsGeometry(
             z: hs.center.z + hu.z * cos + hv.z * sin,
           };
           const tHit = dotCadVec(subCadVec(origin, pRim), n) / dotHN;
-          if (tHit < -0.5 || tHit > hs.heightMm + 0.5) {
+          // Durchgangslöcher dürfen beidseitig aus der Mitte gebohrt sein: das Loch muss
+          // AUCH auf der Austrittsseite (tHit < 0) als Öffnung lochen, sonst wirkt es wie ein Sackloch.
+          const tLo = hs.isThrough ? -(hs.heightMm + 1) : -0.5;
+          const tHi = hs.isThrough ? hs.heightMm + 1 : hs.heightMm + 0.5;
+          if (tHit < tLo || tHit > tHi) {
             outOfRangeCount++;
           }
           const pFace: CadVec3 = {
@@ -4578,6 +4593,89 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
             );
             seamLines.userData.ownMat = true;
             mesh.add(seamLines);
+          }
+
+          // Senkung (Countersink): konischer Kegel an der Eintrittsfläche (center),
+          // vom Kopfradius zum Lochradius über die Senkungstiefe. Nur wenn das Feld gesetzt ist.
+          if (
+            solid.countersinkDiaMm !== undefined &&
+            solid.countersinkDiaMm > r * 2
+          ) {
+            const csTopR = solid.countersinkDiaMm / 2;
+            const angleDeg =
+              solid.countersinkAngleDeg !== undefined &&
+              solid.countersinkAngleDeg >= 30 &&
+              solid.countersinkAngleDeg <= 180
+                ? solid.countersinkAngleDeg
+                : 90;
+            const csDepth = Math.max(
+              0.5,
+              (csTopR - r) / Math.tan((angleDeg / 2) * (Math.PI / 180))
+            );
+            const coneGeom = new THREE.CylinderGeometry(
+              r,
+              csTopR,
+              csDepth,
+              72,
+              1,
+              true
+            );
+            const coneDir = new THREE.Vector3(
+              dirVec.x,
+              dirVec.y,
+              dirVec.z
+            ).normalize();
+            const coneQuat = new THREE.Quaternion().setFromUnitVectors(
+              new THREE.Vector3(0, 1, 0),
+              coneDir
+            );
+            const coneMesh = new THREE.Mesh(
+              coneGeom,
+              new THREE.MeshStandardMaterial({
+                color: isSelected ? "#0284c7" : isDimmed ? "#64748b" : "#8a7257",
+                roughness: 0.55,
+                metalness: 0.08,
+                side: THREE.DoubleSide,
+                transparent: isDimmed,
+                opacity: isDimmed ? 0.42 : 1,
+                polygonOffset: true,
+                polygonOffsetFactor: 3,
+                polygonOffsetUnits: 3,
+              })
+            );
+            coneMesh.quaternion.copy(coneQuat);
+            coneMesh.position.set(
+              solid.center.x + offset.x + coneDir.x * (csDepth / 2),
+              solid.center.y + offset.y + coneDir.y * (csDepth / 2),
+              solid.center.z + offset.z + coneDir.z * (csDepth / 2)
+            );
+            coneMesh.userData = { ownMat: true };
+            parentGroup.add(coneMesh);
+            ctx.pickables.push(coneMesh);
+
+            // Entrance rim highlight (countersink outer circle at the entry surface)
+            const csRingPts: THREE.Vector3[] = [];
+            const { u: cu, v: cv } = cadOrthonormalBasis(solid.normal);
+            for (let i = 0; i <= 72; i++) {
+              const a = (i / 72) * Math.PI * 2;
+              csRingPts.push(
+                new THREE.Vector3(
+                  solid.center.x + offset.x + (cu.x * Math.cos(a) + cv.x * Math.sin(a)) * csTopR,
+                  solid.center.y + offset.y + (cu.y * Math.cos(a) + cv.y * Math.sin(a)) * csTopR,
+                  solid.center.z + offset.z + (cu.z * Math.cos(a) + cv.z * Math.sin(a)) * csTopR
+                )
+              );
+            }
+            const csRing = new THREE.Line(
+              new THREE.BufferGeometry().setFromPoints(csRingPts),
+              new THREE.LineBasicMaterial({
+                color: isSelected ? "#0284c7" : isDimmed ? "#334155" : "#0f172a",
+                transparent: isDimmed,
+                opacity: isDimmed ? 0.82 : 1,
+              })
+            );
+            csRing.userData.ownMat = true;
+            parentGroup.add(csRing);
           }
 
           parentGroup.add(mesh);
@@ -21517,6 +21615,14 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
             const ny = numOr(spec.normalY, 0);
             const nz = nx === 0 && ny === 0 ? numOr(spec.normalZ, 1) : numOr(spec.normalZ, 0);
             const normal = normalizeCadVec({ x: nx, y: ny, z: nz });
+            // Senkung (Countersink): nur übernehmen, wenn der Kopfdurchmesser deutlich über dem Loch-Ø liegt
+            const csDiaRaw = numOr(spec.countersinkDiaMm, 0);
+            const csAngleRaw = numOr(spec.countersinkAngleDeg, 0);
+            const countersinkDiaMm = isHole && csDiaRaw > radiusMm * 2 ? csDiaRaw : undefined;
+            const countersinkAngleDeg =
+              countersinkDiaMm !== undefined && csAngleRaw >= 30 && csAngleRaw <= 180
+                ? csAngleRaw
+                : undefined;
             builtSolids.push({
               id: `solid-ai-cyl-${stamp}-${idx}`,
               kind: "cylinder",
@@ -21532,6 +21638,8 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
               heightMm,
               isHole,
               isThrough: el.isThrough !== false,
+              countersinkDiaMm,
+              countersinkAngleDeg,
               materialId: matId,
               surfaceFinish: activeFinish,
               componentDefId: elemDefId,

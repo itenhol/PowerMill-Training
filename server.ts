@@ -267,6 +267,8 @@ GRUNDREGELN:
 DIE 6 GEOMETRIE-LISTEN (nicht benötigte Listen bleiben []):
 1. boxes: Rechteckige Vollkörper, Zargen, Stollen oder Taschen (isHole=true). Pflicht: name, partName, originX, originY, originZ, sizeX, sizeY, sizeZ.
 2. cylinders: Analytische Bohrungen (isHole=true, isThrough) oder runde Dübel/Stäbe (isHole=false). Pflicht: name, partName, isHole, isThrough, centerX, centerY, centerZ, normalX, normalY, normalZ, radiusMm, heightMm.
+   - KONVENTION: center = Startfläche der Bohrung, normal zeigt INS Material, heightMm = Bohrtiefe. Bei Durchgangslöchern (isThrough=true): heightMm = VOLLE Materialdicke, damit die Bohrung komplett durchgeht!
+   - VERSENKUNG (NUR wenn der Nutzer "versenkt"/"Senkung"/"Senkschraube" sagt): zusätzlich countersinkDiaMm (== Senkung-Kopfdurchmesser, typisch 1.8–2.0 × Lochdurchmesser) und countersinkAngleDeg == 90 setzen. Ohne diesen Wunsch NICHT setzen.
 3. extrudedShapes: 2D-Konturen mit Eckenverrundung (filletRadiusMm) und optionaler Neigung (tiltDegX, tiltDegY).
 4. loftedBeams: Für geschwungene, schräge, abgewinkelte oder zum Boden hin verjüngte Holzteile (3–5 glatt interpolierte Stationen):
    - axis="z" (Beine/Stollen): widthA = Dicke in X, widthB = Dicke in Y.
