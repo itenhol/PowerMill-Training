@@ -22,9 +22,11 @@ const isProduction = process.env.NODE_ENV === "production";
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 
 // Gezeichnetes CAD-JSON: schnellstes valides Modell zuerst, dann Fallbacks.
-// 07.12.2026: Ernie :free bei OpenRouter eingestellt (HTTP 404) -> Nemotron-Ultra primaer
-// (Live-Test: JSON korrekt, ~1s). 404 wird in openRouterChat jetzt uebersprungen.
+// Ernie 5.5 Flash: ~2-4s, korrekte Tisch-Geometrie, 1M ctx.
+// Achtung: Die :free-Variante wurde von OpenRouter deaktiviert (HTTP 404);
+// der bezahlte Slug kostet ~$0.28/M Prompt-Tokens (<1 Cent pro Zeichnung).
 const DRAW_MODEL_CHAIN = [
+  "baidu/ernie-5.5-flash-preview",
   "nvidia/nemotron-3-ultra-550b-a55b:free",
   "nvidia/nemotron-3.5-lightning:free",
   "liquid/lfm-3-1.7b:free",
