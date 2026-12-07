@@ -3140,6 +3140,12 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
     w: 800,
     h: 465,
   });
+  // Hoehe der fixen Fusszeile/Statusbar — der measureFillPrompt ("Kopieren &
+  // verteilen") wird dynamisch DARUEBER verankert, weil die Statusbar per
+  // flex-wrap umbrechen kann (45px bei 1440px bis ~173px bei 640px). Sonst
+  // liegt der Prompt (v.a. im Vollbild) hinter der Statusbar.
+  const [statusBarH, setStatusBarH] = useState<number>(45);
+  const statusBarRef = useRef<HTMLDivElement | null>(null);
 
   // Three.js Refs
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -3401,6 +3407,18 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
     }, 20);
     return () => window.clearTimeout(tid);
   }, [measureFillPrompt?.sessionId]);
+
+  // Verfolgt die echte Hoehe der fixen Fusszeile/Statusbar (sie kann per
+  // flex-wrap umbrechen), damit der measureFillPrompt ("Kopieren & verteilen")
+  // immer DARUEBER sitzt und nie hinter der Statusbar verschwindet.
+  useEffect(() => {
+    const el = statusBarRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setStatusBarH(el.offsetHeight));
+    ro.observe(el);
+    setStatusBarH(el.offsetHeight);
+    return () => ro.disconnect();
+  }, []);
 
   const cutlistReport = useMemo(() => generateCutlistReport(doc), [doc]);
 
@@ -25203,7 +25221,8 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
                     }}
                     onPointerDown={(e) => e.stopPropagation()}
                     onDoubleClick={(e) => e.stopPropagation()}
-                    className="absolute bottom-3 left-1/2 z-30 flex w-[min(94%,640px)] -translate-x-1/2 flex-col gap-2 rounded-lg border border-emerald-400 bg-white/95 p-3 text-xs shadow-xl backdrop-blur-sm"
+                    style={{ bottom: statusBarH + 12 }}
+                    className="absolute left-1/2 z-30 flex w-[min(94%,640px)] -translate-x-1/2 flex-col gap-2 rounded-lg border border-emerald-400 bg-white/95 p-3 text-xs shadow-xl backdrop-blur-sm"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
@@ -25300,7 +25319,7 @@ export const CadStudio3D: React.FC<CadStudio3DProps> = ({
           </div>
 
           {/* SketchUp 2017 Bottom Status Bar ("Statuszeile") + Prominent Live Typed Input + Value Control Box ("Abmessungen") */}
-          <div className="fixed bottom-0 left-0 right-0 z-40 flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-300 bg-slate-100 px-3 py-2 text-xs shadow-[0_-2px_8px_rgba(15,23,42,0.08)]">
+          <div ref={statusBarRef} className="fixed bottom-0 left-0 right-0 z-40 flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-300 bg-slate-100 px-3 py-2 text-xs shadow-[0_-2px_8px_rgba(15,23,42,0.08)]">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
               <span className="rounded border border-slate-300 bg-white px-2 py-0.5 font-semibold text-slate-700 whitespace-nowrap">
                 Fang: {snapBadge}
